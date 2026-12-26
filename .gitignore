@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+
+uploads/*
+!uploads/.gitkeep
+
+vendor/
+*.log
+
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db

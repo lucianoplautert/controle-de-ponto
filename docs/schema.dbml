@@ -1,0 +1,138 @@
+// Modelagem relacional do Controle de Ponto (MariaDB 10.6+ / InnoDB)
+// Escala padrão parametrizada: 5x2 — 42h semanais (504 min/dia)
+// Modalidades: presencial (com geofence), remoto e atendimento externo
+
+Table configuracao_empresa {
+  id int [pk, note: 'Registro único (singleton id = 1)']
+  nome_empresa varchar(100) [not null, default: 'Minha Empresa']
+  logo_claro varchar(255) [null, note: 'Arquivo em uploads/ para o modo claro']
+  logo_escuro varchar(255) [null, note: 'Logo opcional em uploads/ para o modo noturno']
+  inverter_logo_no_claro boolean [not null, default: false]
+  cor_primaria char(7) [not null, default: '#1d4ed8', note: 'Formato hexadecimal #RRGGBB']
+  cor_secundaria char(7) [not null, default: '#0f766e', note: 'Formato hexadecimal #RRGGBB']
+  cor_destaque char(7) [not null, default: '#d97706', note: 'Formato hexadecimal #RRGGBB']
+  modo_noturno_padrao boolean [not null, default: false]
+  atualizado_em timestamp [not null]
+}
+
+Table escalas {
+  id int [pk, increment]
+  nome varchar(80) [not null, unique, note: 'Ex.: 5x2 - 42h semanais']
+  carga_semanal_minutos int [not null, default: 2520, note: '42h * 60 = 2520 min']
+  carga_diaria_minutos int [not null, default: 504, note: '8h24min = 504 min por dia útil']
+  intervalo_minutos int [not null, default: 60]
+  tolerancia_minutos int [not null, default: 10, note: 'Tolerância diária de entrada/saída']
+  dias_trabalho varchar(20) [not null, default: '1,2,3,4,5', note: 'ISO: 1=Seg ... 7=Dom']
+  ativo boolean [not null, default: true]
+  criado_em timestamp [not null]
+}
+
+Table locais_trabalho {
+  id int [pk, increment]
+  nome varchar(100) [not null]
+  modalidade varchar(20) [not null, note: 'presencial | remoto | atendimento']
+  endereco varchar(255) [null]
+  latitude decimal(9,6) [null, note: 'Obrigatória quando exige_geofence = 1']
+  longitude decimal(9,6) [null, note: 'Obrigatória quando exige_geofence = 1']
+  raio_metros int [null, note: 'Raio aceito para geofence no presencial']
+  ips_autorizados varchar(255) [null, note: 'IPs fixos da empresa (vírgula) para fallback presencial']
+  exige_geofence boolean [not null, default: false]
+  exige_observacao boolean [not null, default: false, note: 'Ativo no atendimento externo']
+  ativo boolean [not null, default: true]
+  criado_em timestamp [not null]
+
+  Indexes {
+    (modalidade, ativo) [name: 'idx_locais_modalidade_ativo']
+  }
+}
+
+Table usuarios {
+  id int [pk, increment]
+  nome varchar(120) [not null]
+  email varchar(160) [not null, unique]
+  senha_hash varchar(255) [not null, note: 'Bcrypt via password_hash()']
+  papel varchar(20) [not null, default: 'colaborador', note: 'admin | colaborador']
+  escala_id int [not null]
+  local_padrao_id int [not null]
+  permite_trocar_modalidade boolean [not null, default: true]
+  ativo boolean [not null, default: true]
+  criado_em timestamp [not null]
+
+  Indexes {
+    (ativo, papel) [name: 'idx_usuarios_ativo_papel']
+  }
+}
+
+Table registros_ponto {
+  id bigint [pk, increment]
+  usuario_id int [not null]
+  data_referencia date [not null]
+  tipo varchar(20) [not null, note: 'entrada | saida_almoco | volta_almoco | saida']
+  modalidade varchar(20) [not null, note: 'presencial | remoto | atendimento']
+  local_trabalho_id int [not null]
+  observacao_atendimento varchar(255) [null, note: 'Cliente/local quando modalidade = atendimento']
+  registrado_em datetime [not null, note: 'Tabela imutável (append-only via triggers)']
+  latitude decimal(9,6) [null]
+  longitude decimal(9,6) [null]
+  precisao_metros int [null]
+  distancia_metros int [null, note: 'Distância Haversine até o local presencial']
+  dentro_do_raio boolean [null, note: 'NULL em remoto/atendimento; 1/0 em presencial']
+  validado_por_ip boolean [not null, default: false, note: '1 quando validado por IP autorizado da rede presencial']
+  ip_origem varchar(45) [null]
+  user_agent varchar(255) [null]
+  criado_em timestamp [not null]
+
+  Indexes {
+    (usuario_id, data_referencia, tipo) [unique, name: 'uq_ponto_usuario_dia_tipo']
+    (data_referencia, dentro_do_raio) [name: 'idx_ponto_data_raio']
+    (modalidade, data_referencia) [name: 'idx_ponto_modalidade_data']
+  }
+}
+
+Table ajustes_ponto {
+  id bigint [pk, increment]
+  usuario_id int [not null]
+  data_referencia date [not null]
+  tipo_batida varchar(20) [not null, note: 'entrada | saida_almoco | volta_almoco | saida']
+  horario_ajustado datetime [not null]
+  motivo varchar(255) [not null]
+  aprovado_por int [not null]
+  criado_em timestamp [not null]
+
+  Indexes {
+    (usuario_id, data_referencia, tipo_batida, id) [name: 'idx_ajustes_lookup']
+  }
+}
+
+Table ausencias {
+  id int [pk, increment]
+  usuario_id int [not null]
+  tipo varchar(20) [not null, note: 'folga | ferias | atestado | licenca']
+  data_inicio date [not null]
+  data_fim date [not null]
+  status varchar(20) [not null, default: 'pendente', note: 'pendente | aprovada | recusada']
+  observacao varchar(255) [null]
+  aprovado_por int [null]
+  criado_em timestamp [not null]
+
+  Indexes {
+    (usuario_id, data_inicio, data_fim) [name: 'idx_ausencias_usuario_periodo']
+    (status, data_inicio, data_fim) [name: 'idx_ausencias_status_periodo']
+  }
+}
+
+Table feriados {
+  id int [pk, increment]
+  data_feriado date [not null, unique]
+  descricao varchar(120) [not null]
+  abrangencia varchar(20) [not null, default: 'nacional', note: 'nacional | estadual | municipal']
+}
+
+Ref: usuarios.escala_id > escalas.id [delete: restrict]
+Ref: usuarios.local_padrao_id > locais_trabalho.id [delete: restrict]
+Ref: registros_ponto.usuario_id > usuarios.id [delete: restrict]
+Ref: registros_ponto.local_trabalho_id > locais_trabalho.id [delete: restrict]
+Ref: ajustes_ponto.usuario_id > usuarios.id [delete: restrict]
+Ref: ajustes_ponto.aprovado_por > usuarios.id [delete: restrict]
+Ref: ausencias.usuario_id > usuarios.id [delete: restrict]
+Ref: ausencias.aprovado_por > usuarios.id [delete: restrict]
